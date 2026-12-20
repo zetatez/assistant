@@ -2,6 +2,9 @@
 
 OS := $(shell uname -s)
 
+# Portable in-place sed: BSD/macOS sed has no GNU `sed -i` without a suffix.
+sed_inplace = sed $(1) $(2) > $(2).tmp && mv $(2).tmp $(2)
+
 build:
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o assistant ./cmd/assistant/
 
@@ -16,7 +19,7 @@ run: build
 	@./assistant
 
 dev:
-	go run ./cmd/assistant --config config.yaml
+	go run ./cmd/assistant
 
 # Install for the host OS: systemd --user on Linux, launchd on macOS.
 install:
@@ -33,13 +36,17 @@ install-linux:
 	sudo mkdir -p /opt/assistant
 	sudo cp assistant /opt/assistant/assistant
 	rm -f assistant
-	rm -rf ~/.config/assistant/scripts
-	mkdir -p ~/.config/assistant/scripts
-	cp -r scripts/* ~/.config/assistant/scripts/
-	chmod +x ~/.config/assistant/scripts/*
-	mkdir -p ~/.config/assistant/logs
-	cp -f config.default.yaml ~/.config/assistant/config.yaml
-	sed -i "s|filename:.*|filename: $$HOME/.config/assistant/logs/assistant.log|" ~/.config/assistant/config.yaml
+	rm -rf "$$HOME/.config/assistant/scripts"
+	mkdir -p "$$HOME/.config/assistant/scripts" "$$HOME/.config/assistant/logs"
+	cp -r scripts/* "$$HOME/.config/assistant/scripts/"
+	chmod +x "$$HOME/.config/assistant/scripts/"*
+	@if [ -f "$$HOME/.config/assistant/config.yaml" ]; then \
+		echo "keeping existing $$HOME/.config/assistant/config.yaml"; \
+	else \
+		cp config.default.yaml "$$HOME/.config/assistant/config.yaml"; \
+		echo "created $$HOME/.config/assistant/config.yaml"; \
+	fi
+	$(call sed_inplace,"s|filename:.*|filename: $$HOME/.config/assistant/logs/assistant.log|","$$HOME/.config/assistant/config.yaml")
 	mkdir -p ~/.config/systemd/user
 	sed "s|%h|$$HOME|g" assistant.service > ~/.config/systemd/user/assistant.service
 	systemctl --user daemon-reload 2>/dev/null || true
@@ -56,7 +63,13 @@ install-darwin:
 	mkdir -p ~/.config/assistant/scripts
 	cp -r scripts/* ~/.config/assistant/scripts/
 	chmod +x ~/.config/assistant/scripts/*
-	cp -f config.default.yaml ~/.config/assistant/config.yaml
+	@if [ -f "$$HOME/.config/assistant/config.yaml" ]; then \
+		echo "keeping existing $$HOME/.config/assistant/config.yaml"; \
+	else \
+		cp config.default.yaml "$$HOME/.config/assistant/config.yaml"; \
+		echo "created $$HOME/.config/assistant/config.yaml"; \
+	fi
+	$(call sed_inplace,"s|filename:.*|filename: $$HOME/.config/assistant/logs/assistant.log|","$$HOME/.config/assistant/config.yaml")
 	mkdir -p ~/Library/LaunchAgents
 	sed "s|%h|$$HOME|g" assistant.plist > ~/Library/LaunchAgents/com.assistant.plist
 	launchctl load -w ~/Library/LaunchAgents/com.assistant.plist

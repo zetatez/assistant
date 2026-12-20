@@ -18,22 +18,26 @@ import (
 )
 
 var (
-	onceConfig sync.Once
-	config     *Config
+	onceConfig     sync.Once
+	config         *Config
+	configErr      error
+	envPlaceholder = regexp.MustCompile(`\$\{(\w+)\}`)
 )
 
 func GetConfig() *Config { return config }
 
 func InitConfig() error {
-	var err error
 	onceConfig.Do(func() {
-		config, err = loadConfig()
+		config, configErr = loadConfig()
 	})
-	return err
+	return configErr
 }
 
 func loadConfig() (*Config, error) {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolve home directory: %w", err)
+	}
 	v := viper.New()
 	v.SetConfigName("config")
 	v.SetConfigType("yaml")
@@ -43,16 +47,16 @@ func loadConfig() (*Config, error) {
 	v.AddConfigPath(path.Join(home, ".config/assistant"))
 
 	if err := v.ReadInConfig(); err != nil {
-		return nil, fmt.Errorf("failed to read in config: %v", err)
+		return nil, fmt.Errorf("failed to read in config: %w", err)
 	}
 	var c Config
 	if err := v.Unmarshal(&c); err != nil {
-		return nil, fmt.Errorf("failed unmarshal config: %v", err)
+		return nil, fmt.Errorf("failed unmarshal config: %w", err)
 	}
 	c.resolveEnv()
-	c.applyDefaults()
+	c.applyDefaults(home)
 	platform.SetOverrides(c.Settings.Commands)
-	if err := c.expandPaths(); err != nil {
+	if err := c.expandPaths(home); err != nil {
 		return nil, fmt.Errorf("expand paths: %w", err)
 	}
 	if err := c.Validate(); err != nil {
@@ -115,9 +119,9 @@ type BackgroundProc struct {
 	OneShot bool `mapstructure:"oneshot"`
 }
 
-func (c *Config) applyDefaults() {
+func (c *Config) applyDefaults(home string) {
 	if c.App.Host == "" {
-		c.App.Host = "0.0.0.0"
+		c.App.Host = "127.0.0.1"
 	}
 	if c.App.Port == 0 {
 		c.App.Port = 4321
@@ -150,21 +154,20 @@ func (c *Config) applyDefaults() {
 		c.Settings.DirSnip = "~/git/obsidian/.snippets"
 	}
 	if len(c.Background.Procs) == 0 {
-		c.Background.Procs = defaultBackgroundProcs()
+		c.Background.Procs = defaultBackgroundProcs(home)
 	}
 }
 
 // defaultBackgroundProcs returns the daemons worth supervising on the current
 // OS. On macOS the dwm/X11 daemons do not exist, so nothing is started unless
 // the user configures it explicitly.
-func defaultBackgroundProcs() []BackgroundProc {
+func defaultBackgroundProcs(home string) []BackgroundProc {
 	if platform.Get().GOOS() != platform.Linux {
 		return nil
 	}
-	home, _ := os.UserHomeDir()
 	return []BackgroundProc{
 		{Name: "dwmblocks", Command: "dwmblocks"},
-		{Name: "picom", Command: "picom --config " + home + "/.config/picom/picom.conf"},
+		{Name: "picom", Command: "picom --config " + path.Join(home, ".config/picom/picom.conf")},
 		{Name: "dunst", Command: "dunst"},
 	}
 }
@@ -190,8 +193,7 @@ func defaultKeyboardBrightnessPath() string {
 	return "/sys/class/leds/tpacpi::kbd_backlight/brightness"
 }
 
-func (c *Config) expandPaths() error {
-	home, _ := os.UserHomeDir()
+func (c *Config) expandPaths(home string) error {
 	for _, p := range []*string{
 		&c.Log.Filename,
 		&c.Settings.DirWallpaper,
@@ -230,12 +232,51 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) resolveEnv() {
-	envPH := regexp.MustCompile(`\$\{(\w+)\}`)
-	expand := func(p *string) { *p = expandEnvPH(*p, envPH) }
-	expand(&c.Settings.FeishuAppID)
-	expand(&c.Settings.FeishuAppSecret)
-	expand(&c.Settings.FeishuChatID)
-	expand(&c.LLM.APIKey)
+	expand := func(p *string) { *p = expandEnvPH(*p, envPlaceholder) }
+	for _, p := range []*string{
+		&c.App.Name,
+		&c.App.Host,
+		&c.App.Interface,
+		&c.App.RootUsername,
+		&c.App.RootPassword,
+		&c.Log.Level,
+		&c.Log.Filename,
+		&c.Log.Format,
+		&c.LLM.BaseURL,
+		&c.LLM.APIKey,
+		&c.Settings.DefaultMonitor,
+		&c.Settings.DirSnip,
+		&c.Settings.DirWallpaper,
+		&c.Settings.DirWorkingLogbook,
+		&c.Settings.DirAIOutput,
+		&c.Settings.PathKeyboardBrightness,
+		&c.Settings.PathSSHSecret,
+		&c.Settings.DefaultTerminal,
+		&c.Settings.VPN,
+		&c.Settings.CaptureScreenDevice,
+		&c.Settings.CaptureAudioDevice,
+		&c.Settings.CaptureVideoDevice,
+		&c.Settings.FeishuAppID,
+		&c.Settings.FeishuAppSecret,
+		&c.Settings.FeishuChatID,
+		&c.News.Interval,
+		&c.News.NotifyInterval,
+		&c.News.NotifyTTL,
+	} {
+		expand(p)
+	}
+	for i := range c.LLM.TextModels {
+		expand(&c.LLM.TextModels[i])
+	}
+	for i := range c.LLM.VisionModels {
+		expand(&c.LLM.VisionModels[i])
+	}
+	for i := range c.Background.Procs {
+		expand(&c.Background.Procs[i].Name)
+		expand(&c.Background.Procs[i].Precursor)
+	}
+	// Commands in Settings.Commands and Background.Procs are executed through
+	// bash, so their ${ENV} references are left to the shell to expand.
 }
 
 func expandEnvPH(s string, envPH *regexp.Regexp) string {

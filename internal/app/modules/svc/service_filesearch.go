@@ -16,7 +16,7 @@ const (
   --exclude .git \
   --exclude .cache \
   --exclude .local \
-  . "%s" \
+  . %s \
 | fzf \
   --prompt="search file>" \
   --preview "lazy -o view -f {}" \
@@ -25,7 +25,7 @@ const (
   --print0 \
 | xargs -0 -o lazy -o open -f`
 
-	tmplFileSearchContent = `cd "%s" && \
+	tmplFileSearchContent = `cd %s && \
 RG_PREFIX="rg --column --line-number --no-heading --color=always --smart-case"
 matched=$( \
 	FZF_DEFAULT_COMMAND="$RG_PREFIX " \
@@ -55,7 +55,7 @@ fi`
   --exclude .git \
   --exclude .cache \
   --exclude .local \
-  . "%s" \
+  . %s \
 | fzf \
   --prompt="search book>" \
   --preview "lazy -o view -f {}" \
@@ -80,7 +80,7 @@ fi`
   --exclude .git \
   --exclude .cache \
   --exclude .local \
-  . "%s" \
+  . %s \
 | fzf \
   --prompt="search media>" \
   --preview "lazy -o view -f {}" \
@@ -95,7 +95,7 @@ fi`
   --exclude .git \
   --exclude .cache \
   --exclude .local \
-  . "%s" \
+  . %s \
 | fzf \
   --prompt="search wiki>" \
   --preview "lazy -o view -f {}" \
@@ -112,7 +112,7 @@ fi`
   --exclude .git \
   --exclude .cache \
   --exclude .local \
-  . "%s" \
+  . %s \
 | fzf \
   --prompt="lazy exec search file>" \
   --preview "lazy -o view -f {}" \
@@ -146,42 +146,42 @@ func (s *Service) FileSearch(dir string) error {
 	if dir == "" {
 		dir = homeDir()
 	}
-	return runInTerminal(fmt.Sprintf(tmplFileSearch, dir))
+	return runInTerminal(fmt.Sprintf(tmplFileSearch, platform.Quote(dir)))
 }
 
 func (s *Service) FileSearchContent(dir string) error {
 	if dir == "" {
 		dir = homeDir()
 	}
-	return runInTerminal(fmt.Sprintf(tmplFileSearchContent, dir))
+	return runInTerminal(fmt.Sprintf(tmplFileSearchContent, platform.Quote(dir)))
 }
 
 func (s *Service) FileSearchBook(dir string) error {
 	if dir == "" {
 		dir = homeDir()
 	}
-	return runInTerminal(fmt.Sprintf(tmplFileSearchBook, dir))
+	return runInTerminal(fmt.Sprintf(tmplFileSearchBook, platform.Quote(dir)))
 }
 
 func (s *Service) FileSearchMedia(dir string) error {
 	if dir == "" {
 		dir = homeDir()
 	}
-	return runInTerminal(fmt.Sprintf(tmplFileSearchMedia, dir))
+	return runInTerminal(fmt.Sprintf(tmplFileSearchMedia, platform.Quote(dir)))
 }
 
 func (s *Service) FileSearchWiki(dir string) error {
 	if dir == "" {
 		dir = homeDir()
 	}
-	return runInTerminal(fmt.Sprintf(tmplFileSearchWiki, dir))
+	return runInTerminal(fmt.Sprintf(tmplFileSearchWiki, platform.Quote(dir)))
 }
 
 func (s *Service) FileSearchExec(dir string) error {
 	if dir == "" {
 		dir = homeDir()
 	}
-	return runInTerminal(fmt.Sprintf(tmplFileSearchExec, dir))
+	return runInTerminal(fmt.Sprintf(tmplFileSearchExec, platform.Quote(dir)))
 }
 
 func (s *Service) OpenImages(dir string) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,8 +26,10 @@ type Provider interface {
 }
 
 type Collector struct {
-	providers map[string]Provider
-	client    *http.Client
+	providers    map[string]Provider
+	client       *http.Client
+	notifier     *notifier
+	notifierOnce sync.Once
 }
 
 func New() *Collector {
@@ -34,6 +37,7 @@ func New() *Collector {
 	c := &Collector{
 		providers: make(map[string]Provider),
 		client:    client,
+		notifier:  newNotifier(dwmblocknotify.PUT, defaultNotifyQueueSize),
 	}
 	c.Register(&rssProvider{name: "top-news", source: "新闻", url: topNewsURL, client: client, cacheTTL: 3 * time.Minute})
 	c.Register(&rssProvider{name: "finance-news", source: "财经", url: financeNewsURL, client: client, cacheTTL: 3 * time.Minute})
@@ -89,24 +93,131 @@ func (c *Collector) Notify(ctx context.Context, provider string, limit int, ttl,
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if ttl <= 0 {
 		ttl = 3 * time.Second
 	}
 	if interval <= 0 {
 		interval = ttl
 	}
-	go notify(items, ttl, interval)
-	return nil
+	if len(items) == 0 {
+		return nil
+	}
+	return c.notifierFor().enqueue(ctx, notifyBatch{ctx: ctx, items: items, ttl: ttl, interval: interval})
 }
 
-func notify(items []Item, ttl, interval time.Duration) {
-	for _, item := range items {
+func (c *Collector) notifierFor() *notifier {
+	c.notifierOnce.Do(func() {
+		if c.notifier == nil {
+			c.notifier = newNotifier(dwmblocknotify.PUT, defaultNotifyQueueSize)
+		}
+	})
+	return c.notifier
+}
+
+type notifyBatch struct {
+	ctx      context.Context
+	items    []Item
+	ttl      time.Duration
+	interval time.Duration
+}
+
+const defaultNotifyQueueSize = 16
+
+type notifier struct {
+	mu      sync.Mutex
+	queue   []notifyBatch
+	max     int
+	running bool
+	changed chan struct{}
+	send    func(string, time.Duration)
+}
+
+func newNotifier(send func(string, time.Duration), max int) *notifier {
+	if max <= 0 {
+		max = defaultNotifyQueueSize
+	}
+	if send == nil {
+		send = dwmblocknotify.PUT
+	}
+	return &notifier{
+		max:     max,
+		changed: make(chan struct{}),
+		send:    send,
+	}
+}
+
+func (n *notifier) broadcastLocked() {
+	close(n.changed)
+	n.changed = make(chan struct{})
+}
+
+func (n *notifier) enqueue(ctx context.Context, b notifyBatch) error {
+	for {
+		n.mu.Lock()
+		if !n.running {
+			n.queue = append(n.queue, b)
+			n.running = true
+			n.mu.Unlock()
+			go n.run()
+			return nil
+		}
+		if len(n.queue) < n.max {
+			n.queue = append(n.queue, b)
+			n.mu.Unlock()
+			return nil
+		}
+		wait := n.changed
+		n.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wait:
+		}
+	}
+}
+
+func (n *notifier) run() {
+	for {
+		n.mu.Lock()
+		if len(n.queue) == 0 {
+			n.running = false
+			n.mu.Unlock()
+			return
+		}
+		b := n.queue[0]
+		n.queue[0] = notifyBatch{}
+		n.queue = n.queue[1:]
+		n.broadcastLocked()
+		n.mu.Unlock()
+
+		n.sendBatch(b)
+	}
+}
+
+func (n *notifier) sendBatch(b notifyBatch) {
+	for i, item := range b.items {
+		if b.ctx.Err() != nil {
+			return
+		}
 		msg := item.Title
 		if item.Source != "" {
 			msg = item.Source + " | " + msg
 		}
-		dwmblocknotify.PUT(msg, ttl)
-		time.Sleep(interval)
+		n.send(msg, b.ttl)
+		if i == len(b.items)-1 || b.interval <= 0 {
+			continue
+		}
+		timer := time.NewTimer(b.interval)
+		select {
+		case <-b.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
 }
 
@@ -133,6 +244,7 @@ type rssFeed struct {
 const (
 	topNewsURL     = "https://news.google.com/rss/topics/CAAqKggKIiRDQkFTRlFvSUwyMHZNRGx6TVdZU0JYcG9MVU5PR2dKRFRpZ0FQAQ?hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
 	financeNewsURL = "https://news.google.com/rss/search?q=%E8%B4%A2%E7%BB%8F&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+	maxFeedBytes   = 4 << 20
 )
 
 func (p *rssProvider) Name() string { return p.name }
@@ -179,7 +291,7 @@ func (p *rssProvider) fetch(ctx context.Context, limit int) ([]Item, error) {
 		return nil, fmt.Errorf("%s status %d", p.name, resp.StatusCode)
 	}
 	var feed rssFeed
-	if err := xml.NewDecoder(resp.Body).Decode(&feed); err != nil {
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, maxFeedBytes)).Decode(&feed); err != nil {
 		return nil, err
 	}
 	items := make([]Item, 0, min(limit, len(feed.Channel.Items)))

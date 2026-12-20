@@ -22,6 +22,7 @@ func ShutdownAll(ctx context.Context) {
 	cleanupFuncs = nil
 	cleanupMu.Unlock()
 
+	stopAllBackgroundProcs(ctx)
 	for _, fn := range funcs {
 		fn(ctx)
 	}

@@ -1,12 +1,16 @@
 package svc
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"assistant/internal/bootstrap/psl"
@@ -102,8 +106,81 @@ func captureConfig() platform.CaptureConfig {
 	}
 }
 
+// ErrInvalidLaunchCommand marks a launch request that is not a valid
+// structured executable command.
+var ErrInvalidLaunchCommand = errors.New("invalid command")
+
+// splitCommand parses a command line into argv without invoking a shell.
+func splitCommand(command string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	var quote rune
+	hasToken := false
+	escaped := false
+	for _, r := range command {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			hasToken = true
+			continue
+		}
+		switch {
+		case r == '\\' && quote != '\'':
+			escaped = true
+			hasToken = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			hasToken = true
+		case r == '\'' || r == '"':
+			quote = r
+			hasToken = true
+		case r == ' ' || r == '\t' || r == '\n':
+			if hasToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				hasToken = false
+			}
+		default:
+			cur.WriteRune(r)
+			hasToken = true
+		}
+	}
+	if escaped || quote != 0 {
+		return nil, fmt.Errorf("unterminated quote or escape")
+	}
+	if hasToken {
+		args = append(args, cur.String())
+	}
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return nil, fmt.Errorf("empty command")
+	}
+	return args, nil
+}
+
 func (s *Service) Launch(command string) error {
-	return utils.StartScript("bash", command)
+	argv, err := splitCommand(command)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidLaunchCommand, err)
+	}
+	bin, err := exec.LookPath(argv[0])
+	if err != nil {
+		return fmt.Errorf("%w: unknown command %q", ErrInvalidLaunchCommand, argv[0])
+	}
+	cmd := exec.Command(bin, argv[1:]...)
+	cmd.Env = os.Environ()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if runtime.GOOS == platform.Linux && os.Getenv("DISPLAY") == "" {
+		cmd.Env = append(cmd.Env, "DISPLAY=:0")
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func (s *Service) Toggle(cmd, match string) (string, error) {

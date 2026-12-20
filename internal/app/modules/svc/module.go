@@ -3,6 +3,7 @@ package svc
 import (
 	"assistant/internal/app/module"
 	"assistant/internal/bootstrap/psl"
+	"crypto/subtle"
 
 	"github.com/gin-gonic/gin"
 )
@@ -33,7 +34,14 @@ func (m *Module) Middleware() []gin.HandlerFunc {
 				return
 			}
 			cfg := psl.GetConfig()
-			if username != cfg.App.RootUsername || password != cfg.App.RootPassword {
+			if cfg == nil || cfg.App.RootUsername == "" || cfg.App.RootPassword == "" {
+				c.Header("WWW-Authenticate", `Basic realm="cmd"`)
+				c.AbortWithStatusJSON(401, gin.H{"code": 40101, "message": "unauthorized"})
+				return
+			}
+			userOK := subtle.ConstantTimeCompare([]byte(username), []byte(cfg.App.RootUsername)) == 1
+			passOK := subtle.ConstantTimeCompare([]byte(password), []byte(cfg.App.RootPassword)) == 1
+			if !userOK || !passOK {
 				c.Header("WWW-Authenticate", `Basic realm="cmd"`)
 				c.AbortWithStatusJSON(401, gin.H{"code": 40101, "message": "unauthorized"})
 				return

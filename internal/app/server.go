@@ -52,7 +52,16 @@ func Run(ctx context.Context) error {
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	logger.WithFields(map[string]interface{}{"address": addr}).Info("server running")
 
-	srv := &http.Server{Addr: addr, Handler: r}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		// Handlers may wait on LLM calls up to llm.timeout (default 300s),
+		// so keep a small buffer above the default LLM timeout.
+		WriteTimeout: 6 * time.Minute,
+		IdleTimeout:  60 * time.Second,
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

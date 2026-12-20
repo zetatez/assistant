@@ -3,6 +3,7 @@ package svc
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -31,14 +32,37 @@ func newDebugID() string {
 
 func (h *Handler) trigger(c *gin.Context, name string, fn func() error) {
 	if err := fn(); err != nil {
-		debugID := newDebugID()
-		dwmblocknotify.PUT(fmt.Sprintf("%s failed [%s]: %v", name, debugID, err), 3*time.Second)
-		c.Header("X-Debug-Id", debugID)
-		c.Header("X-Error", err.Error())
-		response.ErrWithInternal(c, response.CodeServerError, fmt.Sprintf("%s failed (debug=%s)", name, debugID), err)
+		h.fail(c, name, err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
+}
+
+// fail notifies the desktop and returns a safe error response with a debug id.
+func (h *Handler) fail(c *gin.Context, name string, err error) {
+	debugID := newDebugID()
+	dwmblocknotify.PUT(fmt.Sprintf("%s failed [%s]: %v", name, debugID, err), 3*time.Second)
+	h.respondInternal(c, name, debugID, err)
+}
+
+func (h *Handler) invalidParams(c *gin.Context, msg string) {
+	response.Err(c, response.CodeInvalidParams, msg)
+}
+
+// respondInternal logs the internal error server-side and returns only a safe
+// message plus the debug id to the caller.
+func (h *Handler) respondInternal(c *gin.Context, name, debugID string, err error) {
+	logger := psl.GetLogger()
+	if logger == nil {
+		logger = h.svc.logger
+	}
+	if logger != nil {
+		logger.WithError(err).WithField("debug_id", debugID).Errorf("%s failed", name)
+	}
+	msg := fmt.Sprintf("%s failed (debug=%s)", name, debugID)
+	c.Header("X-Debug-Id", debugID)
+	c.Header("X-Error", msg)
+	response.ErrWithInternal(c, response.CodeServerError, msg, err)
 }
 
 func (h *Handler) Register(r *gin.RouterGroup) {
@@ -120,13 +144,12 @@ func (h *Handler) SysShortcut(c *gin.Context) { h.trigger(c, "power", h.svc.SysS
 func (h *Handler) Format(c *gin.Context) {
 	var req FormatRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "language is required")
+		h.invalidParams(c, "language is required")
 		return
 	}
 	result, err := h.svc.Format(req.Language)
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("format failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "format failed", err)
+		h.fail(c, "format", err)
 		return
 	}
 	response.Ok(c, gin.H{"language": req.Language, "result": result})
@@ -143,12 +166,11 @@ func (h *Handler) Format(c *gin.Context) {
 func (h *Handler) Note(c *gin.Context) {
 	var req NoteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "type is required")
+		h.invalidParams(c, "type is required")
 		return
 	}
 	if err := h.svc.Note(req.Type); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("note failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "note failed", err)
+		h.fail(c, "note", err)
 		return
 	}
 	response.Ok(c, gin.H{"type": req.Type, "status": "appended"})
@@ -185,13 +207,12 @@ func (h *Handler) GetUnixSec(c *gin.Context) {
 func (h *Handler) ConvertDatetime(c *gin.Context) {
 	var req DatetimeConvertRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "from and to are required")
+		h.invalidParams(c, "from and to are required")
 		return
 	}
 	result, err := h.svc.ConvertDatetime(req.From, req.To)
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("convert failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "convert failed", err)
+		h.fail(c, "convert", err)
 		return
 	}
 	response.Ok(c, gin.H{"result": result})
@@ -206,8 +227,7 @@ func (h *Handler) ConvertDatetime(c *gin.Context) {
 func (h *Handler) GetIP(c *gin.Context) {
 	ips, err := h.svc.GetIP()
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("get ip failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "get IP failed", err)
+		h.fail(c, "get ip", err)
 		return
 	}
 	response.Ok(c, gin.H{"ips": ips})
@@ -221,11 +241,7 @@ func (h *Handler) GetIP(c *gin.Context) {
 // @Router /api/svr/send-to-feishu [post]
 func (h *Handler) SendToFeishu(c *gin.Context) {
 	if err := h.svc.SendToFeishu(); err != nil {
-		debugID := newDebugID()
-		psl.GetLogger().WithError(err).WithField("debug_id", debugID).Error("feishu send failed")
-		c.Header("X-Debug-Id", debugID)
-		c.Header("X-Error", err.Error())
-		response.ErrWithInternal(c, response.CodeServerError, "feishu send failed", err)
+		h.respondInternal(c, "feishu send", newDebugID(), err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -240,9 +256,7 @@ func (h *Handler) SendToFeishu(c *gin.Context) {
 func (h *Handler) SolveLeetCode(c *gin.Context) {
 	if err := h.svc.SolveLeetCode(); err != nil {
 		// dwmblocknotify.PUT(fmt.Sprintf("Err: %v", err), 5*time.Second)
-		dwmblocknotify.PUT("error", 5*time.Second)
-		psl.GetLogger().WithError(err).Error("solve leetcode failed")
-		response.ErrWithInternal(c, response.CodeServerError, "solve leetcode failed", err)
+		h.fail(c, "solve leetcode", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -257,9 +271,7 @@ func (h *Handler) SolveLeetCode(c *gin.Context) {
 func (h *Handler) SolveLeetCodeScreenshot(c *gin.Context) {
 	if err := h.svc.SolveLeetCodeScreenshot(); err != nil {
 		// dwmblocknotify.PUT(fmt.Sprintf("Err: %v", err), 5*time.Second)
-		dwmblocknotify.PUT("error", 5*time.Second)
-		psl.GetLogger().WithError(err).Error("solve leetcode with screenshot failed")
-		response.ErrWithInternal(c, response.CodeServerError, "solve leetcode failed", err)
+		h.fail(c, "solve leetcode", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -273,9 +285,7 @@ func (h *Handler) SolveLeetCodeScreenshot(c *gin.Context) {
 // @Router /api/svr/solve-question [post]
 func (h *Handler) SolveQuestion(c *gin.Context) {
 	if err := h.svc.SolveQuestion(); err != nil {
-		dwmblocknotify.PUT("error", 5*time.Second)
-		psl.GetLogger().WithError(err).Error("solve question failed")
-		response.ErrWithInternal(c, response.CodeServerError, "solve question failed", err)
+		h.fail(c, "solve question", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -289,9 +299,7 @@ func (h *Handler) SolveQuestion(c *gin.Context) {
 // @Router /api/svr/solve-question-screenshot [post]
 func (h *Handler) SolveQuestionScreenshot(c *gin.Context) {
 	if err := h.svc.SolveQuestionScreenshot(); err != nil {
-		dwmblocknotify.PUT("error", 5*time.Second)
-		psl.GetLogger().WithError(err).Error("solve question with screenshot failed")
-		response.ErrWithInternal(c, response.CodeServerError, "solve question failed", err)
+		h.fail(c, "solve question", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -308,14 +316,13 @@ func (h *Handler) SolveQuestionScreenshot(c *gin.Context) {
 func (h *Handler) Toggle(c *gin.Context) {
 	var req ToggleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "process is required")
+		h.invalidParams(c, "process is required")
 		return
 	}
 
 	status, err := h.svc.Toggle(req.Process, req.Match)
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("toggle %s failed: %v", req.Process, err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "toggle failed", err)
+		h.fail(c, "toggle", err)
 		return
 	}
 	response.Ok(c, gin.H{"process": req.Process, "status": status})
@@ -324,8 +331,7 @@ func (h *Handler) Toggle(c *gin.Context) {
 func (h *Handler) toggleResp(c *gin.Context, name string, fn func() (string, error)) {
 	status, err := fn()
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("%s failed: %v", name, err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "toggle failed", err)
+		h.fail(c, "toggle", err)
 		return
 	}
 	response.Ok(c, gin.H{"process": name, "status": status})
@@ -388,12 +394,15 @@ func (h *Handler) ToggleRecWebcam(c *gin.Context) {
 func (h *Handler) Launch(c *gin.Context) {
 	var req LaunchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "command is required")
+		h.invalidParams(c, "command is required")
 		return
 	}
 	if err := h.svc.Launch(req.Command); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("launch failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "launch failed", err)
+		if errors.Is(err, ErrInvalidLaunchCommand) {
+			h.invalidParams(c, err.Error())
+			return
+		}
+		h.fail(c, "launch", err)
 		return
 	}
 	response.Ok(c, gin.H{"command": req.Command, "status": "launched"})
@@ -410,12 +419,11 @@ func (h *Handler) Launch(c *gin.Context) {
 func (h *Handler) SearchWeb(c *gin.Context) {
 	var req QueryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "query is required")
+		h.invalidParams(c, "query is required")
 		return
 	}
 	if err := h.svc.SearchWeb(req.Query); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("search failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "search failed", err)
+		h.fail(c, "search", err)
 		return
 	}
 	response.Ok(c, gin.H{"query": req.Query, "status": "opened"})
@@ -432,12 +440,11 @@ func (h *Handler) SearchWeb(c *gin.Context) {
 func (h *Handler) SearchBooksOnline(c *gin.Context) {
 	var req QueryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "query is required")
+		h.invalidParams(c, "query is required")
 		return
 	}
 	if err := h.svc.SearchBooksOnline(req.Query); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("search books failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "search books failed", err)
+		h.fail(c, "search books", err)
 		return
 	}
 	response.Ok(c, gin.H{"query": req.Query, "status": "opened"})
@@ -454,12 +461,11 @@ func (h *Handler) SearchBooksOnline(c *gin.Context) {
 func (h *Handler) SearchVideosOnline(c *gin.Context) {
 	var req QueryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "query is required")
+		h.invalidParams(c, "query is required")
 		return
 	}
 	if err := h.svc.SearchVideosOnline(req.Query); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("search videos failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "search videos failed", err)
+		h.fail(c, "search videos", err)
 		return
 	}
 	response.Ok(c, gin.H{"query": req.Query, "status": "opened"})
@@ -520,8 +526,7 @@ func (h *Handler) SysDisplay(c *gin.Context) { h.trigger(c, "display", h.svc.Sys
 func (h *Handler) SysKeyboardLight(c *gin.Context) {
 	val, err := h.svc.SysKeyboardLight()
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("keyboard light failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "toggle keyboard light failed", err)
+		h.fail(c, "keyboard light", err)
 		return
 	}
 	response.Ok(c, gin.H{"brightness": val})
@@ -538,7 +543,7 @@ func (h *Handler) SysKeyboardLight(c *gin.Context) {
 func (h *Handler) OpenURL(c *gin.Context) {
 	var req OpenURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "url is required")
+		h.invalidParams(c, "url is required")
 		return
 	}
 	browser := req.Browser
@@ -546,8 +551,7 @@ func (h *Handler) OpenURL(c *gin.Context) {
 		browser = "chrome"
 	}
 	if err := h.svc.OpenURL(browser, req.URL); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("open url failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "open url failed", err)
+		h.fail(c, "open url", err)
 		return
 	}
 	response.Ok(c, gin.H{"browser": browser, "url": req.URL, "status": "opened"})
@@ -564,15 +568,14 @@ func (h *Handler) OpenURL(c *gin.Context) {
 func (h *Handler) OpenURLAsApp(c *gin.Context) {
 	var req OpenURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.Err(c, response.CodeInvalidParams, "url is required")
+		h.invalidParams(c, "url is required")
 		return
 	}
 	if req.Browser == "" {
 		req.Browser = "chrome"
 	}
 	if err := h.svc.OpenURLAsApp(req.Browser, req.URL); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("open url as app failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "open url as app failed", err)
+		h.fail(c, "open url as app", err)
 		return
 	}
 	response.Ok(c, gin.H{"browser": req.Browser, "url": req.URL, "status": "opened"})
@@ -595,8 +598,7 @@ func (h *Handler) SysSSHConnect(c *gin.Context) { h.trigger(c, "ssh", h.svc.SysS
 func (h *Handler) HandleClipboard(c *gin.Context) {
 	action, err := h.svc.HandleClipboard()
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("clipboard handle failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "handle clipboard failed", err)
+		h.fail(c, "handle clipboard", err)
 		return
 	}
 	response.Ok(c, gin.H{"action": action})
@@ -762,8 +764,7 @@ func (h *Handler) FileSearchExec(c *gin.Context) {
 	var req DirRequest
 	_ = c.ShouldBindJSON(&req)
 	if err := h.svc.FileSearchExec(req.Dir); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("file exec search failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "file exec search failed", err)
+		h.fail(c, "file exec search", err)
 		return
 	}
 	response.Ok(c, gin.H{"dir": req.Dir, "status": "done"})
@@ -781,8 +782,7 @@ func (h *Handler) OpenImages(c *gin.Context) {
 	var req DirRequest
 	_ = c.ShouldBindJSON(&req)
 	if err := h.svc.OpenImages(req.Dir); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("open images failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "open images failed", err)
+		h.fail(c, "open images", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -796,8 +796,7 @@ func (h *Handler) OpenImages(c *gin.Context) {
 // @Router /api/svr/snip-fzf [post]
 func (h *Handler) SnipFzf(c *gin.Context) {
 	if err := h.svc.SnipFzf(); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("snip fzf failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "snip fzf failed", err)
+		h.fail(c, "snip fzf", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -813,8 +812,7 @@ func (h *Handler) SnipFzf(c *gin.Context) {
 func (h *Handler) SnipCreate(c *gin.Context) {
 	name := c.Query("name")
 	if err := h.svc.SnipCreate(name); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("snip create failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "snip create failed", err)
+		h.fail(c, "snip create", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -828,8 +826,7 @@ func (h *Handler) SnipCreate(c *gin.Context) {
 // @Router /api/svr/search [post]
 func (h *Handler) Search(c *gin.Context) {
 	if err := h.svc.Search(); err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("search failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "search failed", err)
+		h.fail(c, "search", err)
 		return
 	}
 	response.Ok(c, gin.H{"status": "done"})
@@ -844,8 +841,7 @@ func (h *Handler) Search(c *gin.Context) {
 func (h *Handler) TranslateClipboard(c *gin.Context) {
 	result, err := h.svc.TranslateClipboard()
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("translate failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "translate failed", err)
+		h.fail(c, "translate", err)
 		return
 	}
 	response.Ok(c, gin.H{"translated": result})
@@ -874,8 +870,7 @@ func (h *Handler) GitLogShow(c *gin.Context) {
 func (h *Handler) Screenshot(c *gin.Context) {
 	path, err := h.svc.Screenshot()
 	if err != nil {
-		dwmblocknotify.PUT(fmt.Sprintf("screenshot failed: %v", err), 3*time.Second)
-		response.ErrWithInternal(c, response.CodeServerError, "screenshot failed", err)
+		h.fail(c, "screenshot", err)
 		return
 	}
 	response.Ok(c, gin.H{"path": path})

@@ -78,7 +78,9 @@ to the terminal or to `assistant` in
 | `/api/svr`         | ~50+ system/network/file/AI endpoints          |
 | `/api/health`      | health check                                   |
 
-`scripts/` has one curl script per endpoint.
+`scripts/` holds 76 helpers: 64 curl wrappers covering the 57 `/api/svr/*`
+endpoints (some endpoints have variants), 12 local helpers that do not call the
+API, and no script for `/api/health`.
 
 ## Structure
 
@@ -152,7 +154,7 @@ make build-darwin          # darwin/arm64 + darwin/amd64
 ## Running
 
 ```bash
-make dev                   # development
+make dev                   # development; config.yaml is read from CWD or ~/.config/assistant
 make build                 # production build
 systemctl --user enable --now assistant    # Linux
 launchctl load -w ~/Library/LaunchAgents/com.assistant.plist   # macOS

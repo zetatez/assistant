@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"assistant/internal/bootstrap/psl"
 )
+
+var feishuHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
 func (s *Service) SendToFeishu() error {
 	text, err := s.readClipboard()
@@ -68,7 +71,7 @@ func (s *Service) sendToFeishuText(appID, appSecret, chatID, text string) error 
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", "assistant/cmd")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := feishuHTTPClient.Do(req)
 	if err != nil {
 		s.logger.WithError(err).Warn("feishu: HTTP request failed")
 		return fmt.Errorf("send request: %w", err)
@@ -116,12 +119,12 @@ func (s *Service) getFeishuToken(appID, appSecret string) (string, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "assistant/cmd")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := feishuHTTPClient.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if err != nil {
 		return "", err
 	}

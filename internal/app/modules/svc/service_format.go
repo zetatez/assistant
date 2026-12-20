@@ -1,10 +1,11 @@
 package svc
 
 import (
-	"assistant/pkg/utils"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/format"
+	"os/exec"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -43,12 +44,16 @@ func (s *Service) Format(language string) (string, error) {
 		}
 		result = string(formatted)
 	case "sql":
-		stdout, stderr, e := utils.RunScript("python", fmt.Sprintf(
-			`import sqlparse; print(sqlparse.format("""%s""", reindent=True, indent=2, keyword_case='lower'))`, content))
-		if e != nil {
-			return "", fmt.Errorf("format SQL failed: %s", stderr)
+		script := `import sqlparse, sys
+print(sqlparse.format(sys.stdin.read(), reindent=True, indent=2, keyword_case='lower'))`
+		cmd := exec.Command("python3", "-c", script)
+		cmd.Stdin = strings.NewReader(content)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if e := cmd.Run(); e != nil {
+			return "", fmt.Errorf("format SQL failed: %s", strings.TrimSpace(stderr.String()))
 		}
-		result = strings.TrimSpace(stdout)
+		result = strings.TrimSpace(stdout.String())
 	case "go":
 		formatted, e := format.Source([]byte(content))
 		if e != nil {

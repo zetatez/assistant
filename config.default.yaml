@@ -1,11 +1,13 @@
 # ============================================================
 # Assistant runtime config (same structure as config.default.yaml)
-# ${ENV} placeholders are resolved from environment variables (empty if unset).
+# ${ENV} placeholders in config values are resolved from environment variables
+# (empty if unset); command strings are expanded by the shell.
 # ============================================================
 
 # ── Server ─────────────────────────────────────────────
 app:
   name: assistant
+  host: 127.0.0.1
   port: 4321
   interface: wlan0
   root_username: admin

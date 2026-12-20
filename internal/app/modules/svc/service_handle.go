@@ -111,7 +111,7 @@ func (s *Service) extractFileLocation(text string) (file string, line int, col i
 
 		if abs, err := filepath.Abs(candidate); err == nil {
 			candidate = abs
-		} else if out, _, err := utils.RunScript("bash", fmt.Sprintf("fd -H -1 -f '%s'", candidate)); err == nil && out != "" {
+		} else if out, _, err := utils.RunScript("bash", fmt.Sprintf("fd -H -1 -f %s", platform.Quote(candidate))); err == nil && out != "" {
 			candidate = strings.TrimSpace(out)
 		}
 		if _, err := os.Stat(candidate); err == nil {
